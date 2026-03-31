@@ -1,0 +1,18 @@
+FROM python:3.11-slim
+
+ARG SERVICE_NAME
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential libpq-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml ./
+RUN pip install --no-cache-dir ".[services]"
+
+COPY backend/common/ backend/common/
+COPY backend/services/${SERVICE_NAME}/ backend/services/${SERVICE_NAME}/
+
+EXPOSE 8001
+
+CMD ["sh", "-c", "uvicorn backend.services.${SERVICE_NAME}.main:app --host 0.0.0.0 --port 8001 --workers 2"]

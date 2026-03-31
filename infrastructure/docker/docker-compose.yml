@@ -1,0 +1,166 @@
+version: "3.9"
+
+services:
+  # ─── Datastores ───
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: aviation_db
+      POSTGRES_USER: aviation
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aviation_secret}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./../../database/schemas/001_core_tables.sql:/docker-entrypoint-initdb.d/001.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aviation"]
+      interval: 10s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "29092:29092"
+
+  # ─── Backend services ───
+  gateway:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.gateway
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-super-secret-change-me}
+      FLIGHT_SERVICE_URL: http://flight-service:8001
+      FINANCIAL_SERVICE_URL: http://financial-service:8001
+      REGULATOR_SERVICE_URL: http://regulator-service:8001
+      SUPPLIER_SERVICE_URL: http://supplier-service:8001
+      AI_SERVICE_URL: http://ai-service:8001
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  flight-service:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: flight
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  financial-service:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: financial
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  regulator-service:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: regulator
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  supplier-service:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: supplier
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ai-service:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: ai
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      REDIS_URL: redis://redis:6379/0
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ─── Frontend ───
+  frontend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://gateway:8000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - gateway
+
+  # ─── Airflow ───
+  airflow:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.airflow
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aviation:${POSTGRES_PASSWORD:-aviation_secret}@postgres:5432/aviation_db
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
